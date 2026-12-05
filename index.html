@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Phone VR</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:sans-serif;overflow:hidden}
+#c{position:fixed;inset:0;width:100%;height:100%;display:none}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px}
+button,label.b{background:#2b6fff;color:#fff;border:0;border-radius:12px;padding:14px 22px;font-size:18px}
+video{display:none}
+</style></head><body>
+<div id="ui">
+  <h2>Phone VR</h2>
+  <label class="b">1) Video seç<input id="f" type="file" accept="video/*" hidden></label>
+  <button id="go">2) Başlat</button>
+  <small>Telefonu yatay tut ve VR box'a tak.<br>Başparmak + işaret parmağını birleştir = tıkla / sürükle.<br>Alttaki yuvarlak buton = oynat/durdur.</small>
+</div>
+<canvas id="c"></canvas>
+<video id="cam" playsinline muted></video>
+<video id="vid" playsinline loop></video>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script>
+const $=id=>document.getElementById(id), c=$('c'), g=c.getContext('2d'), cam=$('cam'), vid=$('vid');
+let hand=null, wasPinch=false, drag=null;
+const P={x:.5,y:.45,w:.62};
+$('f').onchange=e=>{const f=e.target.files[0]; if(f) vid.src=URL.createObjectURL(f);};
+
+$('go').onclick=async()=>{
+  $('ui').style.display='none'; c.style.display='block';
+  try{await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape');}catch(e){}
+  const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:1280,height:720},audio:false});
+  cam.srcObject=s; await cam.play();
+  const hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
+  hands.setOptions({maxNumHands:1,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.5});
+  hands.onResults(r=>{hand=(r.multiHandLandmarks&&r.multiHandLandmarks[0])||null;});
+  let busy=false;
+  setInterval(async()=>{ if(busy||cam.readyState<2)return; busy=true; try{await hands.send({image:cam});}catch(e){} busy=false; },50);
+  requestAnimationFrame(loop);
+};
+
+function loop(){
+  const dpr=devicePixelRatio||1, W=c.width=innerWidth*dpr, H=c.height=innerHeight*dpr, ew=W/2, eh=H;
+  const cw=cam.videoWidth||1280, ch=cam.videoHeight||720;
+  const s=Math.max(ew/cw,eh/ch), ox=(ew-cw*s)/2, oy=(eh-ch*s)/2;
+
+  // el konumu (göz koordinatları) + pinch
+  let cur=null, pinch=false;
+  if(hand){
+    const a=hand[4], b=hand[8], size=Math.hypot(hand[0].x-hand[9].x,hand[0].y-hand[9].y)||1;
+    pinch=Math.hypot(a.x-b.x,a.y-b.y)/size<.35;
+    cur={x:((a.x+b.x)/2)*cw*s+ox, y:((a.y+b.y)/2)*ch*s+oy};
+  }
+  const ar=vid.videoWidth?vid.videoHeight/vid.videoWidth:9/16;
+  const pw=P.w*ew, ph=pw*ar, px=P.x*ew-pw/2, py=P.y*eh-ph/2;
+  const bx=P.x*ew, by=py+ph+eh*.07, br=eh*.04;
+
+  if(cur&&pinch&&!wasPinch){
+    if(Math.hypot(cur.x-bx,cur.y-by)<br*1.6){ vid.paused?vid.play():vid.pause(); }
+    else if(cur.x>px&&cur.x<px+pw&&cur.y>py&&cur.y<py+ph){ drag={dx:cur.x-P.x*ew,dy:cur.y-P.y*eh}; }
+  }
+  if(cur&&pinch&&drag){ P.x=Math.min(.9,Math.max(.1,(cur.x-drag.dx)/ew)); P.y=Math.min(.8,Math.max(.2,(cur.y-drag.dy)/eh)); }
+  if(!pinch) drag=null;
+  wasPinch=pinch;
+
+  for(let e=0;e<2;e++){
+    g.save(); g.translate(e*ew,0); g.beginPath(); g.rect(0,0,ew,eh); g.clip();
+    if(cam.readyState>=2) g.drawImage(cam,ox,oy,cw*s,ch*s); else {g.fillStyle='#111';g.fillRect(0,0,ew,eh);}
+    const sh=(e?-1:1)*ew*.012; // derinlik farkı
+    g.translate(sh,0);
+    g.fillStyle='rgba(20,20,25,.85)'; g.fillRect(px-8,py-8,pw+16,ph+16);
+    if(vid.videoWidth) g.drawImage(vid,px,py,pw,ph);
+    else {g.fillStyle='#fff';g.font=`${eh*.04}px sans-serif`;g.textAlign='center';g.fillText('Video seçilmedi',px+pw/2,py+ph/2);}
+    g.beginPath(); g.arc(bx,by,br,0,7); g.fillStyle='rgba(40,40,50,.9)'; g.fill();
+    g.fillStyle='#fff'; g.beginPath();
+    if(vid.paused){g.moveTo(bx-br*.3,by-br*.45);g.lineTo(bx+br*.5,by);g.lineTo(bx-br*.3,by+br*.45);}
+    else{g.rect(bx-br*.4,by-br*.45,br*.3,br*.9);g.rect(bx+br*.1,by-br*.45,br*.3,br*.9);}
+    g.fill();
+    if(cur){ g.beginPath(); g.arc(cur.x,cur.y,eh*.02,0,7); g.fillStyle=pinch?'#3f8':'#fff'; g.fill(); }
+    g.restore();
+  }
+  requestAnimationFrame(loop);
+}
+</script></body></html>
